@@ -23,6 +23,7 @@ from typesafe_sdk import (
     Usage,
 )
 
+from rulesmith.chat_judge import choice_confidence, score_confidence
 from rulesmith.graph import (
     All,
     Call,
@@ -127,8 +128,13 @@ def calibrated(answer: dict, temperature: float) -> dict:
     total = sum(weights.values())
     probabilities = {key: weight / total for key, weight in weights.items()}
     tempered = answer | {"probabilities": probabilities}
-    if answer["type"] == "score":
+    if answer["type"] == "choice" and len(probabilities) > 1:
+        tempered["confidence"] = choice_confidence(list(probabilities.values()))
+    elif answer["type"] == "score":
         tempered["value"] = sum(int(level) * p for level, p in probabilities.items())
+        if len(probabilities) > 1:
+            ordered = [probabilities[str(i)] for i in range(len(probabilities))]
+            tempered["confidence"] = score_confidence(ordered)
     return tempered
 
 

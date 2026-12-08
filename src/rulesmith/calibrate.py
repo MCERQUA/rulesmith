@@ -36,7 +36,6 @@ from rulesmith.runtime import (
     Models,
     Prices,
     calibrated,
-    sureness,
 )
 
 # Temperatures tried, evenly spaced in log from a fifth to five: calibration corrects a judge's
@@ -264,7 +263,9 @@ def observed(
             ):
                 seen.setdefault(name, []).append(answers[name]["value"])
             if isinstance(node, Confidence) and node.source in answers:
-                seen.setdefault(name, []).append(sureness(answers[node.source]))
+                answer = answers[node.source]
+                if "confidence" in answer:
+                    seen.setdefault(name, []).append(answer["confidence"])
     return seen
 
 
