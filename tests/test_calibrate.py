@@ -388,3 +388,75 @@ def test_at_the_real_rate_a_line_is_not_lowered_to_catch_scams_at_the_cost_of_fa
     fitted, report = fit_cutoffs(compile_rules(SCAM_RULES), real, client, "fixture")
     assert next(n for n in fitted.nodes.values() if n.when is not None).when.value == 0.5
     assert not report[0]["kept"]
+
+
+def test_temperature_calibration_moves_confidence_node_and_rule_decision(provider, client):
+    """calibrated() must temper confidence along with probabilities so T>1 can gate a rule."""
+    provider.body["answers"] = {
+        "threat": {
+            "type": "choice",
+            "choice": "ATTACK",
+            "probabilities": {"ATTACK": 0.9, "MOVE_BACKWARD": 0.1},
+            "confidence": 0.8,
+        }
+    }
+    uncalibrated = (
+        'ask threat = "Fight or run?" [ATTACK: "Lined up."] [MOVE_BACKWARD: "Not lined up."]\n'
+        'when threat.confidence >= 0.7 and threat == "ATTACK": ATTACK\n'
+        "always: MOVE_FORWARD"
+    )
+    flattened = uncalibrated.replace(
+        '[MOVE_BACKWARD: "Not lined up."]',
+        '[MOVE_BACKWARD: "Not lined up."] calibrated 5',
+    )
+    assert (
+        DecisionProgram(compile_rules(uncalibrated), client, "fixture")({"x": 1}).label == "ATTACK"
+    )
+    assert (
+        DecisionProgram(compile_rules(flattened), client, "fixture")({"x": 1}).label
+        == "MOVE_FORWARD"
+    )
+
+
+def test_fit_cutoffs_on_confidence_uses_runtime_confidence_space(provider, client):
+    """observed() must sample answer['confidence'], not p_max, so midpoints sit in runtime space."""
+    from rulesmith.chat_judge import choice_confidence
+
+    def answer(request):
+        p = stated(request)
+        probs = {"accept": p, "review": round(1 - p, 6)}
+        provider.body["answers"] = {
+            "route": {
+                "type": "choice",
+                "choice": "accept",
+                "confidence": choice_confidence([probs["accept"], probs["review"]]),
+                "probabilities": probs,
+            }
+        }
+
+    provider.on_request = answer
+    rules = (
+        'ask route = "Accept or review?" [accept: "Fine."] [review: "Check."]\n'
+        "when route.confidence >= 0.95: accept\n"
+        "always: review"
+    )
+    # p_max in [0.72..0.90] => choice_confidence in [0.44..0.80] (all accept)
+    # p_max in [0.55..0.68] => choice_confidence in [0.10..0.36] (all review)
+    # Every p_max midpoint sits >= 0.575, which cannot separate confidence 0.36 from 0.44.
+    data = task_data() | {
+        "train": [
+            *[
+                {"id": f"a{i}", "state": str(p), "label": "accept"}
+                for i, p in enumerate([0.72, 0.75, 0.80, 0.85, 0.90])
+            ],
+            *[
+                {"id": f"r{i}", "state": str(p), "label": "review"}
+                for i, p in enumerate([0.55, 0.60, 0.63, 0.65, 0.68])
+            ],
+        ]
+    }
+    task = Task.model_validate(data)
+    fitted, report = fit_cutoffs(compile_rules(rules), task, client, "fixture")
+    cutoff = fitted.nodes[report[0]["rule"]].when.value
+    assert 0.36 < cutoff < 0.44
+    assert report[0]["kept"] and report[0]["train_after"] == 1.0
